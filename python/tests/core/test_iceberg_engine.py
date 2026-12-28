@@ -1696,6 +1696,19 @@ class TestPyIcebergEngine:
         assert "namenode load balancer" in str(e.value)
         assert "contact your system administrator" in str(e.value.__cause__)
 
+    def test_get_pyiceberg_location_without_host(self, mocker):
+        client = mocker.patch("hopsworks_common.client._get_instance")
+        client.return_value._is_external.return_value = False
+        fg = _make_fg(location="hdfs:///apps/hive/warehouse/fs.db/fg_1")
+        iceberg_engine = _make_engine(mocker, fg=fg, spark_session=_NO_SPARK)
+
+        location = iceberg_engine._get_pyiceberg_location()
+        props = iceberg_engine._get_pyiceberg_properties()
+
+        # Without the setting pyarrow gets no namenode for a location without a host
+        assert location == "hdfs:///apps/hive/warehouse/fs.db/fg_1"
+        assert props == {"hdfs.host": "default"}
+
     def test_get_pyiceberg_properties_gcs_sets_credentials_env(self, mocker):
         # Arrange
         from hsfs import storage_connector as sc
@@ -1703,6 +1716,7 @@ class TestPyIcebergEngine:
         mocker.patch.dict(os.environ)
         os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
         fg = _make_fg()
+        fg._is_hopsfs_storage.return_value = False
         connector = mocker.Mock()
         connector.type = sc.StorageConnector.GCS
         connector.key_path = "/Projects/test/Resources/key.json"
@@ -1725,6 +1739,7 @@ class TestPyIcebergEngine:
         from hsfs import storage_connector as sc
 
         fg = _make_fg()
+        fg._is_hopsfs_storage.return_value = False
         connector = mocker.Mock()
         connector.type = sc.StorageConnector.ADLS
         connector.account_name = "account"
@@ -1777,6 +1792,7 @@ class TestPyIcebergEngine:
         mocker.patch.dict(os.environ)
         environment = dict(os.environ)
         fg = _make_fg()
+        fg._is_hopsfs_storage.return_value = False
         fg.storage_connector = sc.S3Connector(
             id=1,
             name="s3",

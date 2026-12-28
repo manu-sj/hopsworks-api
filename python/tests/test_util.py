@@ -1046,6 +1046,34 @@ class TestUtil:
         result2 = util._extract_zip(str(archive))
         assert result1 == result2
 
+    @pytest.mark.skipif(not HAS_SQLALCHEMY, reason="SQLAlchemy is not installed")
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "onlinefs.mysql.service.consul",
+            "mysqld.hopsworks.svc.cluster.local",
+            "mysqld.team-a.svc.cluster.local",
+        ],
+    )
+    def test_create_mysql_engine_external_replaces_host(self, mocker, host):
+        mocker.patch(
+            "hopsworks_common.core.variable_api.VariableApi._get_loadbalancer_external_domain",
+            return_value="mysql.example.com",
+        )
+        create_engine = mocker.patch("hsfs.core.util_sql.create_engine")
+        connector = mocker.Mock()
+        connector.spark_options.return_value = {
+            "url": f"jdbc:mysql://{host}:3306/project?useSSL=false&allowPublicKeyRetrieval=true",
+            "user": "user",
+            "password": "password",
+        }
+
+        util_sql._create_mysql_engine(connector, external=True)
+
+        assert create_engine.call_args[0][0].startswith(
+            "mysql+pymysql://user:password@mysql.example.com:3306/project"
+        )
+
     @pytest.mark.skipif(
         not HAS_SQLALCHEMY or not HAS_AIOMYSQL,
         reason="SQLAlchemy or aiomysql is not installed",

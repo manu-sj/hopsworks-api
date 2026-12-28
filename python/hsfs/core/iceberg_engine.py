@@ -1784,8 +1784,7 @@ class IcebergEngine:
     def _get_pyiceberg_properties(self) -> dict[str, str]:
         """Build PyIceberg FileIO properties from the feature group's storage connector.
 
-        Returns an empty dict for HopsFS (handled separately via env vars) and for
-        feature groups without a connector.
+        For HopsFS only the namenode of locations without a host is set, the rest is handled separately via env vars.
         For S3 and ADLS connectors the relevant credential keys are returned.
         For GCS connectors the service account key is downloaded and exposed
         through `GOOGLE_APPLICATION_CREDENTIALS`, because without explicit
@@ -1794,8 +1793,11 @@ class IcebergEngine:
         """
         from hsfs import storage_connector as sc
 
+        if self._feature_group._is_hopsfs_storage():
+            # libhdfs resolves the host "default" to fs.defaultFS, which locations without a host need.
+            return {"hdfs.host": "default"}
         connector = self._feature_group.storage_connector
-        if connector is None or connector.type == sc.StorageConnector.HOPSFS:
+        if connector is None:
             return {}
         if connector.type in (sc.StorageConnector.S3, sc.StorageConnector.GLUE):
             # Glue tables are stored on S3, so the same S3 FileIO credentials apply.
