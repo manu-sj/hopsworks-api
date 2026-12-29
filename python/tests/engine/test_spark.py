@@ -1991,7 +1991,9 @@ class TestSpark:
         spark_engine = spark.Engine()
         jvm_mock = mocker.MagicMock()
         mocker.patch.object(spark_engine, "_jvm", jvm_mock)
-        mocker.patch.object(spark_engine, "_spark_context", mocker.MagicMock())
+        mocker.patch.object(
+            spark_engine, "_spark_context", mocker.MagicMock(_jvm=jvm_mock)
+        )
         mocker.patch.object(spark_engine, "_is_connect", False)
         mock_sync = mocker.patch(
             "hsfs.core.iceberg_engine.IcebergEngine._sync_metastore"
@@ -2033,7 +2035,9 @@ class TestSpark:
         spark_engine = spark.Engine()
         jvm_mock = mocker.MagicMock()
         mocker.patch.object(spark_engine, "_jvm", jvm_mock)
-        mocker.patch.object(spark_engine, "_spark_context", mocker.MagicMock())
+        mocker.patch.object(
+            spark_engine, "_spark_context", mocker.MagicMock(_jvm=jvm_mock)
+        )
         mocker.patch.object(spark_engine, "_is_connect", False)
         mock_sync = mocker.patch(
             "hsfs.core.iceberg_engine.IcebergEngine._sync_metastore"

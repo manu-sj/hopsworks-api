@@ -2375,9 +2375,7 @@ class Engine:
         # Only the missing columns are added; existing columns are never
         # altered, so type-mapping differences between writers (for example
         # timestamp vs timestamptz) cannot conflict.
-        table = self._jvm.org.apache.iceberg.hadoop.HadoopTables(
-            self._spark_context._jsc.hadoopConfiguration()
-        ).load(location)
+        table = iceberg_engine_instance._hadoop_tables().load(location)
         existing_columns = {field.name() for field in table.schema().columns()}
         new_features = [
             _feature

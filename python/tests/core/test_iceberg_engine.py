@@ -610,6 +610,89 @@ class TestIcebergEngine:
         # Assert
         jvm.java.util.HashMap.return_value.put.assert_not_called()
 
+    def test_spark_address_outside_hopsworks_mounts_hopsfs(self, mocker):
+        # Arrange
+        location = "hdfs:///apps/hive/warehouse/fs.db/fg_1"
+        spark_session = mocker.MagicMock()
+        spark_context = mocker.MagicMock()
+        iceberg_engine = _make_engine(
+            mocker,
+            fg=_make_fg(location=location),
+            spark_session=spark_session,
+            spark_context=spark_context,
+        )
+        mocker.patch("hsfs.core.iceberg_engine.client._is_external", return_value=True)
+        iceberg_engine._variable_api._get_service_discovery_domain.return_value = (
+            "site-a.consul"
+        )
+        iceberg = spark_context._jvm.org.apache.iceberg
+
+        # Act
+        address = iceberg_engine._spark_address()
+        iceberg_engine._hadoop_tables()
+
+        # Assert
+        assert address == "hopsworks_hopsfs.`fs.db`.`fg_1`"
+        catalog = "spark.sql.catalog.hopsworks_hopsfs"
+        conf = dict(call.args for call in spark_session.conf.set.call_args_list)
+        assert conf == {
+            catalog: "org.apache.iceberg.spark.SparkCatalog",
+            f"{catalog}.type": "hadoop",
+            f"{catalog}.warehouse": "hdfs:///apps/hive/warehouse",
+            f"{catalog}.cache-enabled": "false",
+            f"{catalog}.hadoop.fs.defaultFS": "hdfs://hopsworks",
+            f"{catalog}.hadoop.fs.hdfs.impl": "org.apache.hadoop.fs.viewfs.ViewFileSystemOverloadScheme",
+            f"{catalog}.hadoop.fs.viewfs.mounttable.hopsworks.link./apps/hive/warehouse": "hopsfs://rpc.namenode.service.site-a.consul:8020/apps/hive/warehouse",
+        }
+        iceberg.hadoop.HadoopTables.assert_called_once_with(
+            iceberg.spark.SparkUtil.hadoopConfCatalogOverrides.return_value
+        )
+
+    @pytest.mark.parametrize(
+        ("location", "external"),
+        [
+            ("hdfs:///apps/hive/warehouse/fs.db/fg_1", False),
+            ("hopsfs://nn:8020/apps/hive/warehouse/fs.db/fg_1", True),
+            ("s3a://bucket/fg_1", True),
+        ],
+    )
+    def test_spark_address_is_the_location(self, mocker, location, external):
+        # Arrange
+        spark_session = mocker.MagicMock()
+        spark_context = mocker.MagicMock()
+        iceberg_engine = _make_engine(
+            mocker,
+            fg=_make_fg(location=location),
+            spark_session=spark_session,
+            spark_context=spark_context,
+        )
+        mocker.patch(
+            "hsfs.core.iceberg_engine.client._is_external", return_value=external
+        )
+
+        # Act
+        address = iceberg_engine._spark_address()
+        iceberg_engine._hadoop_tables()
+
+        # Assert
+        assert address == location
+        spark_session.conf.set.assert_not_called()
+        spark_context._jvm.org.apache.iceberg.hadoop.HadoopTables.assert_called_once_with(
+            spark_context._jsc.hadoopConfiguration.return_value
+        )
+
+    def test_spark_address_outside_hopsworks_requires_domain(self, mocker):
+        # Arrange
+        iceberg_engine = _make_engine(
+            mocker, fg=_make_fg(location="hdfs:///apps/hive/warehouse/fs.db/fg_1")
+        )
+        mocker.patch("hsfs.core.iceberg_engine.client._is_external", return_value=True)
+        iceberg_engine._variable_api._get_service_discovery_domain.return_value = ""
+
+        # Act & Assert
+        with pytest.raises(FeatureStoreException, match="service_discovery_domain"):
+            iceberg_engine._spark_address()
+
     def test_optimize_requires_classic_spark(self, mocker):
         # Arrange
         iceberg_engine = _make_engine(mocker, spark_context=None)
