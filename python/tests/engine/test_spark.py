@@ -2005,6 +2005,7 @@ class TestSpark:
         table_mock.schema.return_value.columns.return_value = [existing_field]
 
         fg = mocker.MagicMock()
+        fg.location = "hopsfs://nn/fs.db/fg_1"
         fg.prepare_spark_location.return_value = "hopsfs://nn/fs.db/fg_1"
         f = feature.Feature(name="f", type="int")
         f1 = feature.Feature(name="col_1", type="string")
@@ -2049,6 +2050,7 @@ class TestSpark:
         table_mock.schema.return_value.columns.return_value = [existing_field]
 
         fg = mocker.MagicMock()
+        fg.location = "hopsfs://nn/fs.db/fg_1"
         fg.prepare_spark_location.return_value = "hopsfs://nn/fs.db/fg_1"
         fg.columns = [feature.Feature(name="f", type="int")]
 

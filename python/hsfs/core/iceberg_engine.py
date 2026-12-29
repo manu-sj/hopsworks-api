@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import re
@@ -240,8 +242,7 @@ class IcebergEngine:
     ICEBERG_CATALOG_TABLE_IDENTIFIER_OPTION = "iceberg.catalog.table-identifier"
     SNAPSHOTS_METADATA_SUFFIX = "#snapshots"
     PYICEBERG_NAMESPACE = "hopsworks"
-    HOPSFS_CATALOG = "hopsworks_hopsfs"
-    HOPSFS_MOUNT = "hopsworks"
+    HOPSFS_CATALOG_PREFIX = "hopsworks_hopsfs_"
     NAMENODE_RPC_PORT = 8020
     APPEND = "append"
     # Snapshot operations that change data; metadata-only operations
@@ -319,18 +320,18 @@ class IcebergEngine:
                 e,
             )
 
-    def _mount_hopsfs(self) -> bool:
-        """Make a location without a host reach HopsFS when Spark runs outside Hopsworks.
+    def _hopsfs_catalog(self) -> str | None:
+        """Configure the Spark catalog that reaches HopsFS when Spark runs outside Hopsworks.
 
-        There `hdfs:///` means the outside cluster's own HDFS.
+        There a location without a host, `hdfs:///`, means the outside cluster's own HDFS.
         The settings belong to a catalog of their own, so other tables in the session keep using that HDFS.
 
         Returns:
-            Whether the feature group must be addressed through `HOPSFS_CATALOG`.
+            The catalog's name, or `None` when Spark can open the feature group by its location.
         """
-        location = urlparse(self._feature_group.prepare_spark_location())
+        location = urlparse(self._feature_group.location)
         if location.scheme != "hdfs" or location.netloc or not client._is_external():
-            return False
+            return None
         domain = self._variable_api._get_service_discovery_domain()
         if not domain:
             raise FeatureStoreException(
@@ -339,38 +340,50 @@ class IcebergEngine:
             )
         warehouse = os.path.dirname(os.path.dirname(location.path))
         namenode = f"rpc.namenode.service.{domain}:{self.NAMENODE_RPC_PORT}"
-        catalog = f"spark.sql.catalog.{self.HOPSFS_CATALOG}"
-        mount = f"fs.viewfs.mounttable.{self.HOPSFS_MOUNT}.link.{warehouse}"
+        # Spark keeps a catalog, and Hadoop the file system of a host, with the settings of their first use.
+        # A name per login keeps a later one off the previous login's NameNode and certificates.
+        connection = client._get_instance()
+        login = [
+            connection._host,
+            connection._project_name,
+            connection._username,
+            namenode,
+        ]
+        login_id = hashlib.sha256(json.dumps(login).encode()).hexdigest()[:16]
+        name = f"{self.HOPSFS_CATALOG_PREFIX}{login_id}"
+        mount = f"hopsworks-{login_id}"
+        catalog = f"spark.sql.catalog.{name}"
         for key, value in {
             catalog: self.ICEBERG_SPARK_CATALOG_IMPL,
             f"{catalog}.type": "hadoop",
             f"{catalog}.warehouse": f"hdfs://{warehouse}",
             f"{catalog}.cache-enabled": "false",
-            f"{catalog}.hadoop.fs.defaultFS": f"hdfs://{self.HOPSFS_MOUNT}",
+            f"{catalog}.hadoop.fs.defaultFS": f"hdfs://{mount}",
             # The HopsFS client only accepts hopsfs:// URIs, so it cannot serve hdfs:// itself.
             f"{catalog}.hadoop.fs.hdfs.impl": "org.apache.hadoop.fs.viewfs.ViewFileSystemOverloadScheme",
-            f"{catalog}.hadoop.{mount}": f"hopsfs://{namenode}{warehouse}",
+            f"{catalog}.hadoop.fs.viewfs.mounttable.{mount}.link.{warehouse}": f"hopsfs://{namenode}{warehouse}",
         }.items():
             self._spark_session.conf.set(key, value)
-        return True
+        return name
 
-    def _spark_address(self) -> str:
-        """Return what Spark readers and writers open the feature group's table by: its location or a catalog identifier."""
-        location = self._feature_group.prepare_spark_location()
-        if not self._mount_hopsfs():
+    def _spark_address(self, location: str) -> str:
+        """Return what Spark readers and writers open the feature group's table by: *location* or a catalog identifier."""
+        catalog = self._hopsfs_catalog()
+        if catalog is None:
             return location
         database, table = location.rstrip("/").split("/")[-2:]
-        return f"{self.HOPSFS_CATALOG}.`{database}`.`{table}`"
+        return f"{catalog}.`{database}`.`{table}`"
 
     def _hadoop_tables(self):
         """Return the JVM `HadoopTables` that opens the feature group's location."""
         jvm = self._spark_context._jvm
+        catalog = self._hopsfs_catalog()
         return jvm.org.apache.iceberg.hadoop.HadoopTables(
-            jvm.org.apache.iceberg.spark.SparkUtil.hadoopConfCatalogOverrides(
-                self._spark_session._jsparkSession, self.HOPSFS_CATALOG
+            self._spark_context._jsc.hadoopConfiguration()
+            if catalog is None
+            else jvm.org.apache.iceberg.spark.SparkUtil.hadoopConfCatalogOverrides(
+                self._spark_session._jsparkSession, catalog
             )
-            if self._mount_hopsfs()
-            else self._spark_context._jsc.hadoopConfiguration()
         )
 
     def _is_iceberg_table_at(self, location: str) -> bool:
@@ -687,13 +700,12 @@ class IcebergEngine:
                 dataset, catalog_name, catalog_properties, identifier, operation
             )
 
-        location = self._spark_address()
+        table_location = self._feature_group.prepare_spark_location()
+        location = self._spark_address(table_location)
 
         rows_inserted = rows_updated = rows_deleted = None
         if not self._is_iceberg_table_at(location):
-            self._create_iceberg_table(
-                dataset, self._feature_group.prepare_spark_location()
-            )
+            self._create_iceberg_table(dataset, table_location)
             self._append_iceberg_dataset(dataset, location, write_options)
         elif operation == "insert":
             _logger.debug(
@@ -862,7 +874,7 @@ class IcebergEngine:
         if glue is not None:
             return self._delete_record_via_catalog(glue, delete_df)
 
-        location = self._spark_address()
+        location = self._spark_address(self._feature_group.prepare_spark_location())
         if not self._is_iceberg_table_at(location):
             raise FeatureStoreException(
                 f"Feature group {self._feature_group.name} is not ICEBERG enabled."
@@ -949,7 +961,7 @@ class IcebergEngine:
             )
             return
 
-        location = self._spark_address()
+        location = self._spark_address(self._feature_group.prepare_spark_location())
         _logger.debug(
             f"Registering temporary table for Iceberg feature group {self._feature_group.name} v{self._feature_group.version} at location {location}"
         )
@@ -1310,7 +1322,7 @@ class IcebergEngine:
                 strategy = "sort"
             else:
                 strategy = "binpack"
-        location = self._spark_address()
+        location = self._spark_address(self._feature_group.prepare_spark_location())
         jvm = self._spark_context._jvm
         table = self._load_jvm_table()
         action = jvm.org.apache.iceberg.spark.actions.SparkActions.get(
