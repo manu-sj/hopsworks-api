@@ -347,6 +347,7 @@ class IcebergEngine:
             connection._host,
             connection._project_name,
             connection._username,
+            connection._get_jks_key_store_path(),
             namenode,
         ]
         login_id = hashlib.sha256(json.dumps(login).encode()).hexdigest()[:16]

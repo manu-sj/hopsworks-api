@@ -610,7 +610,9 @@ class TestIcebergEngine:
         # Assert
         jvm.java.util.HashMap.return_value.put.assert_not_called()
 
-    def _outside_hopsworks(self, mocker, host="a", project="p", domain="site-a.consul"):
+    def _outside_hopsworks(
+        self, mocker, host="a", project="p", user="u", certs="c", domain="site-a.consul"
+    ):
         location = "hdfs:///apps/hive/warehouse/fs.db/fg_1"
         iceberg_engine = _make_engine(
             mocker,
@@ -621,7 +623,12 @@ class TestIcebergEngine:
         mocker.patch("hsfs.core.iceberg_engine.client._is_external", return_value=True)
         mocker.patch(
             "hsfs.core.iceberg_engine.client._get_instance",
-            return_value=mocker.Mock(_host=host, _project_name=project, _username="u"),
+            return_value=mocker.Mock(
+                _host=host,
+                _project_name=project,
+                _username=user,
+                _get_jks_key_store_path=lambda: f"{certs}/keyStore.jks",
+            ),
         )
         iceberg_engine._variable_api._get_service_discovery_domain.return_value = domain
         return iceberg_engine
@@ -667,7 +674,13 @@ class TestIcebergEngine:
 
     @pytest.mark.parametrize(
         "other",
-        [{"host": "b"}, {"project": "p2"}, {"domain": "site-b.consul"}],
+        [
+            {"host": "b"},
+            {"project": "p2"},
+            {"user": "u2"},
+            {"certs": "c2"},
+            {"domain": "site-b.consul"},
+        ],
     )
     def test_each_login_has_its_own_catalog_and_mount(self, mocker, other):
         # Arrange
